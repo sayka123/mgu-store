@@ -9,6 +9,8 @@
     "src/provider.js",
     "src/player.js",
     "src/speller.js",
+    "src/web_client.js",
+    "src/web_view.js",
     "lib/mgu_render_client.js"
   ],
   "internet": true,

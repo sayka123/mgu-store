@@ -8,6 +8,7 @@ const provider = require('./provider.js');
 const { Player, FILE } = require('./player.js');
 const { spell } = require('./speller.js');
 const { RenderClient, videoOp } = require('./mgu_render_client.js');
+const WebView = require('./web_view.js');
 
 const logger = logging.getSDKLogger();
 const SEARCH_KEYS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789'.split('').concat(['Space', 'Backspace', 'Find', 'Cancel']);
@@ -40,6 +41,12 @@ class YouTubeMgu extends OnlineApp {
     this.actionById = {};
     this.lastAction = {};
     this.actionCount = 0;
+    this.web = process.env.MGU_YOUTUBE_WEB_EXPERIMENT === '1' ?
+      new WebView(this.gpu, (message) => {
+        logger.warn(message);
+        this.status = message;
+        this.renderList();
+      }) : null;
   }
 
   start() {
@@ -47,6 +54,9 @@ class YouTubeMgu extends OnlineApp {
     this.on('shutdown', () => this.shutdown());
     this.on('error', (e) => logger.warn('app error: ' + (e && e.message)));
     this.on('entryPointExecute', (uuid) => this.open(uuid));
+    this.on('changeVisibility', (data) => {
+      if (this.web && data && data.visible === false) this.web.setVisible(false);
+    });
     return super.start();
   }
 
@@ -57,7 +67,7 @@ class YouTubeMgu extends OnlineApp {
     const foreground = ['ENTRY_POINT', 'LUM', 'BOOKMARK', 'START_WIDGET', 'TRIGGER_HMI', 'SPEECH_COMMAND'].includes(reason);
     return Promise.resolve()
       .then(() => this.setupRhmi())
-      .then(() => this.setupHttp())
+      .then(() => { if (!this.web) return this.setupHttp(); })
       .then(() => this.setupRenderer())
       .then(() => this.registerEntryPoints())
       .then(() => {
@@ -67,7 +77,8 @@ class YouTubeMgu extends OnlineApp {
       .then(() => {
         const uuid = this.getLastExecutedEntryPointUuid && this.getLastExecutedEntryPointUuid();
         if (uuid) this.open(uuid);
-        this.loadTrending();
+        if (!this.web) this.loadTrending();
+        else this.web.connect();
       })
       .catch((e) => logger.error('YouTube MGU initialization failed: ' + e.message));
   }
@@ -168,8 +179,10 @@ class YouTubeMgu extends OnlineApp {
       this.gpu.fps(30);
       this.gpu.claim([{ x: 0, y: 0, w: box.w, h: box.h }]);
       this.gpu.grab(true, ['knob', 'press', 'tilt']);
+      if (this.web) this.web.rendererReady(info);
     });
     this.gpu.on('ccu', (e) => {
+      if (this.web) return this.web.controller(e);
       if (e.tilt === 'W' && this.playing) this.stop();
       if (e.tilt === 'N' || e.tilt === 'S') {
         this.focus = Math.max(0, Math.min(this.results.length - 1,
@@ -190,17 +203,22 @@ class YouTubeMgu extends OnlineApp {
       }
     });
     this.gpu.on('tick', () => {
+      if (this.web) return this.web.tick();
       if (this.playing) {
         const words = videoOp(1, 0, 0, this.gpu.placement.w, this.gpu.placement.h, 0);
         this.gpu.frameWords(new Uint32Array(words));
       }
     });
+    this.gpu.on('state', (state) => { if (this.web) this.web.rendererState(state); });
+    this.gpu.on('touch', (phase, x, y) => { if (this.web) this.web.touch(phase, x, y); });
+    this.gpu.on('closed', () => { if (this.web) this.web.setVisible(false); });
     this.gpu.connect();
   }
 
   open(uuid) {
     if (!this.rhmiApplication || !this.mainState || !uuid) return;
     Promise.resolve(this.rhmiApplication.openEntryState(uuid))
+      .then(() => { if (this.web) this.web.setVisible(true); })
       .catch((e) => logger.warn('open YouTube MGU: ' + e.message));
   }
 
@@ -389,6 +407,7 @@ class YouTubeMgu extends OnlineApp {
 
   shutdown() {
     this.player.close();
+    if (this.web) this.web.close();
     if (this.server) this.server.close();
     this.gpu.close();
   }
