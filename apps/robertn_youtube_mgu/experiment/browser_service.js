@@ -126,6 +126,7 @@ function createService(options) {
     }
     const requestGeneration = generation;
     const work = Promise.resolve().then(() => {
+      if (owner !== socket || generation !== requestGeneration) throw new Error('Browser request expired');
       if (!gate.check().allowed) throw new Error('Browser is not in the foreground');
       switch (message.op) {
         case 'start':

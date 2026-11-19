@@ -84,6 +84,22 @@ async function main() {
 
     await client.request('tap', { x: 3, y: 4 });
     assert.deepStrictEqual(browser.calls[1], ['tap', 3, 4]);
+    const packet = (value) => {
+      const body = Buffer.from(JSON.stringify(value));
+      const header = Buffer.alloc(8);
+      header.writeUInt32LE(1, 0);
+      header.writeUInt32LE(body.length, 4);
+      return Buffer.concat([header, body]);
+    };
+    const generation = client.generation;
+    client.generation += 2;
+    client.socket.write(Buffer.concat([
+      packet({ id: 901, op: 'tap', x: 7, y: 8 }),
+      packet({ op: 'state', allowed: false, generation: generation + 1, frames: 2 }),
+      packet({ op: 'state', allowed: true, generation: generation + 2, frames: 2 })
+    ]));
+    await wait(50);
+    assert.strictEqual(browser.calls.length, 2, 'queued input from an older foreground generation is discarded');
     clearInterval(client.heartbeat);
     await until(() => browser.stops.indexOf('Application heartbeat expired') >= 0);
     await assert.rejects(client.request('tap', { x: 3, y: 4 }), /not in the foreground/);
