@@ -21,6 +21,8 @@ function request(url, timeout) {
   return new Promise((resolve, reject) => {
     const mod = url.startsWith('https:') ? https : http;
     const req = mod.get(url, { headers: { 'user-agent': 'mgu-youtube/0.1' } }, (res) => {
+      res.on('aborted', () => reject(new Error('response aborted')));
+      res.on('error', reject);
       if (res.statusCode < 200 || res.statusCode >= 300) {
         res.resume();
         reject(new Error('HTTP ' + res.statusCode));
@@ -60,6 +62,8 @@ function textRequest(url, timeout) {
   return new Promise((resolve, reject) => {
     const mod = url.startsWith('https:') ? https : http;
     const req = mod.get(url, { headers: { 'user-agent': 'Mozilla/5.0 mgu-youtube/0.1' } }, (res) => {
+      res.on('aborted', () => reject(new Error('response aborted')));
+      res.on('error', reject);
       if (res.statusCode < 200 || res.statusCode >= 300) {
         res.resume();
         reject(new Error('HTTP ' + res.statusCode));
@@ -176,12 +180,11 @@ async function trending(limit) {
 
 async function streams(video) {
   if (video.provider === 'piped') {
-    let lastError = null;
     for (const base of PIPED) {
       try {
         const data = await request(base + '/streams/' + encodeURIComponent(video.id), 10000);
         const stream = (data.audioStreams || []).find((a) => a.url) || null;
-        const muxed = (data.videoStreams || []).filter((v) => v.mimeType && v.mimeType.indexOf('mp4') >= 0 &&
+        const muxed = (data.videoStreams || []).filter((v) => v.url && v.mimeType && v.mimeType.indexOf('mp4') >= 0 &&
           (v.videoOnly !== true || stream))
           .map((v) => Object.assign({}, v, { height: Number(String(v.quality || '').replace(/[^0-9]/g, '')) || 0 }))
           .sort((a, b) => b.height - a.height)[0];
@@ -190,19 +193,18 @@ async function streams(video) {
           audioUrl: muxed.videoOnly === true && stream ? stream.url : null,
           muxed: muxed.videoOnly !== true
         };
-      } catch (e) { lastError = e; }
+      } catch (e) { /* Try the next provider. */ }
     }
-    throw lastError || new Error('no Piped stream');
   }
 
-  let lastError = null;
-  if (video.provider === 'invidious') {
+  if (video.provider === 'invidious' || video.provider === 'piped') {
     for (const base of INVIDIOUS) {
       try {
         const data = await request(base + '/api/v1/videos/' + encodeURIComponent(video.id), 10000);
-        const muxed = (data.formatStreams || []).slice().sort((a, b) => (b.height || 0) - (a.height || 0))[0];
+        const muxed = (data.formatStreams || []).filter((v) => v.url)
+          .sort((a, b) => (b.height || 0) - (a.height || 0))[0];
         if (muxed && muxed.url) return { videoUrl: muxed.url, muxed: true };
-      } catch (e) { lastError = e; }
+      } catch (e) { /* Try the next provider. */ }
     }
   }
 
