@@ -58,6 +58,7 @@ async function main() {
   const reports = [];
   let peer;
   let held;
+  let rejectStart = false;
   let generation = 0;
   const server = net.createServer((socket) => {
     peer = socket;
@@ -70,7 +71,8 @@ async function main() {
         input = input.slice(8 + length);
         messages.push(value);
         if (value.op === 'state') generation = value.generation;
-        if (value.op === 'pageFocus') held = value.id;
+        if (value.op === 'start' && rejectStart) socket.write(json({ id: value.id, error: 'Start refused' }));
+        else if (value.op === 'pageFocus') held = value.id;
         else if (value.id) socket.write(json({ id: value.id, result: { ok: true } }));
       }
     });
@@ -79,18 +81,24 @@ async function main() {
   let view;
   let missingView;
   let unsupportedView;
+  let lateServer;
+  let latePeer;
   try {
     await new Promise((resolve, reject) => {
       server.once('error', reject);
       server.listen(socketPath, resolve);
     });
-    view = new WebView(renderer, (value) => reports.push(value), { socketPath });
+    view = new WebView(renderer, (value) => reports.push(value), { socketPath, retryMs: 20 });
     view.connect();
     await until(() => view.client.ready);
     view.rendererReady({ pixmap: true, frontGate: true });
     view.setVisible(true);
     assert.strictEqual(renderer.visible, true);
     assert.strictEqual(messages.some((m) => m.op === 'start'), false);
+    assert.deepStrictEqual(Array.from(renderer.frames[0]), [1, 0],
+      'a transparent first frame lets the renderer report on-screen state');
+    view.tick();
+    assert.deepStrictEqual(Array.from(renderer.frames[1]), [1, 0]);
     view.rendererState({ onScreen: true, front: true });
     await until(() => messages.some((m) => m.op === 'start') && view.started);
     const start = messages.find((m) => m.op === 'start');
@@ -123,6 +131,7 @@ async function main() {
     await until(() => renderer.updates.length === 2);
     assert.deepStrictEqual(renderer.updates[1].rects, [{ x: 0, y: 4, w: 16, h: 2 }]);
     assert.strictEqual(renderer.updates[1].data[4 * 16 * 4], 33);
+    renderer.frames.length = 0;
     view.tick();
     assert.strictEqual(renderer.frames.length, 1);
     assert.strictEqual(renderer.frames[0].w, 764, 'square image keeps its aspect');
@@ -177,9 +186,33 @@ async function main() {
 
     view.rendererState({ onScreen: true, front: true });
     await until(() => messages.filter((m) => m.op === 'start').length === 3 && view.started);
+    const disconnectedPeer = peer;
+    const startsBeforeDisconnect = messages.filter((m) => m.op === 'start').length;
     peer.write(packet(2, Buffer.alloc(5)));
     await until(() => reports.some((value) => value.indexOf('Invalid browser frame') >= 0));
     assert.strictEqual(renderer.visible, false, 'malformed service frames fail closed');
+    view.rendererState({ onScreen: true, front: true });
+    await until(() => peer !== disconnectedPeer && view.client.ready && renderer.visible);
+    assert.strictEqual(view.client.allowed, false, 'reconnection must wait for fresh renderer focus');
+    assert.strictEqual(messages.filter((m) => m.op === 'start').length, startsBeforeDisconnect);
+    view.rendererState({ onScreen: true, front: true });
+    await until(() => messages.filter((m) => m.op === 'start').length === startsBeforeDisconnect + 1 && view.started);
+
+    view.setVisible(false);
+    peer.destroy();
+    await until(() => !view.client.socket);
+    await wait(60);
+    assert.strictEqual(view.client.socket, null, 'a hidden view does not reconnect');
+    view.setVisible(true);
+    await until(() => view.client.ready && renderer.visible);
+    assert.strictEqual(view.client.allowed, false, 'reopening also waits for fresh focus');
+    view.rendererState({ onScreen: true, front: true });
+    await until(() => messages.filter((m) => m.op === 'start').length === startsBeforeDisconnect + 2 && view.started);
+    view.rendererState({ onScreen: false, front: false });
+    rejectStart = true;
+    view.rendererState({ onScreen: true, front: true });
+    await until(() => reports.some((value) => value.indexOf('Start refused') >= 0));
+    assert.strictEqual(renderer.visible, false, 'a failed start leaves the error screen visible');
 
     const unsupportedRenderer = new Renderer();
     const unsupportedReports = [];
@@ -192,20 +225,45 @@ async function main() {
 
     const missingRenderer = new Renderer();
     const missingReports = [];
+    const latePath = path.join(dir, 'missing.sock');
     missingView = new WebView(missingRenderer, (value) => missingReports.push(value),
-      { socketPath: path.join(dir, 'missing.sock') });
+      { socketPath: latePath, retryMs: 20 });
     missingView.rendererReady({ pixmap: true, frontGate: true });
     missingView.connect();
     missingView.setVisible(true);
     await until(() => missingReports.some((value) => value.indexOf('Browser unavailable:') === 0));
     assert.strictEqual(missingRenderer.visible, false, 'missing service cannot cover the error screen');
+    let lateStarts = 0;
+    lateServer = net.createServer((socket) => {
+      latePeer = socket;
+      let input = Buffer.alloc(0);
+      socket.on('data', (data) => {
+        input = Buffer.concat([input, data]);
+        while (input.length >= 8 && input.length >= 8 + input.readUInt32LE(4)) {
+          const length = input.readUInt32LE(4);
+          const value = JSON.parse(input.slice(8, 8 + length).toString());
+          input = input.slice(8 + length);
+          if (value.op === 'start') lateStarts++;
+          if (value.id) socket.write(json({ id: value.id, result: {} }));
+        }
+      });
+      socket.write(json({ event: 'ready' }));
+    });
+    await new Promise((resolve) => lateServer.listen(latePath, resolve));
+    await until(() => missingView.client.ready && missingRenderer.visible);
+    assert.strictEqual(lateStarts, 0, 'a newly available service waits for renderer focus');
+    missingView.rendererState({ onScreen: true, front: true });
+    await until(() => lateStarts === 1 && missingView.started);
     console.log('Experimental web view: IPC, foreground, pixels, aspect, touch and controller order passed');
   } finally {
     if (view) view.close();
     if (missingView) missingView.close();
     if (unsupportedView) unsupportedView.close();
     if (peer) peer.destroy();
+    if (latePeer) latePeer.destroy();
+    if (lateServer) await new Promise((resolve) => lateServer.close(resolve));
     await new Promise((resolve) => server.close(resolve));
+    if (fs.existsSync(path.join(dir, 'missing.sock'))) fs.unlinkSync(path.join(dir, 'missing.sock'));
     if (fs.existsSync(socketPath)) fs.unlinkSync(socketPath);
     fs.rmdirSync(dir);
   }

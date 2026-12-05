@@ -3,11 +3,15 @@
 const WebClient = require('./web_client.js');
 const { imageOp } = require('./mgu_render_client.js');
 
+// The renderer reports on-screen status only after it draws a first frame.
+const EMPTY_FRAME = new Uint32Array([1, 0]);
+
 class WebView {
   constructor(gpu, report, options) {
     this.gpu = gpu;
     this.report = report;
     this.client = new WebClient(options && options.socketPath);
+    this.retryMs = options && options.retryMs || 2000;
     this.visible = false;
     this.requestedVisible = false;
     this.supported = null;
@@ -25,18 +29,25 @@ class WebView {
     this.pendingActions = 0;
     this.fullscreenAttempted = false;
     this.fullscreen = false;
-    this.client.on('ready', () => this.updateGate());
+    this.client.on('ready', () => {
+      if (this.closed) return;
+      this.connectionFailed = false;
+      this.setVisible(this.requestedVisible);
+    });
     this.client.on('failure', (error) => {
+      if (this.closed) return;
+      const firstFailure = !this.connectionFailed;
       this.connectionFailed = true;
-      this.setVisible(false);
-      this.fail(error);
+      this.setVisible(this.requestedVisible);
+      if (firstFailure) this.fail(error);
     });
     this.client.on('disconnected', () => {
       if (this.closed) return;
       this.started = false;
       this.frame = null;
-      this.setVisible(false);
+      this.setVisible(this.requestedVisible);
       if (!this.connectionFailed) this.report('Browser service disconnected');
+      this.scheduleReconnect();
     });
     this.client.on('browserEvent', (event, value) => {
       if (event === 'blocked') {
@@ -61,21 +72,38 @@ class WebView {
   }
 
   connect() {
-    this.client.connect();
+    this.connectEnabled = true;
+    if (!this.closed && !this.client.socket) this.client.connect();
+  }
+
+  scheduleReconnect() {
+    if (this.closed || !this.connectEnabled || !this.requestedVisible || this.retryTimer) return;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      if (!this.closed && this.requestedVisible && !this.client.socket) this.client.connect();
+    }, this.retryMs);
   }
 
   setVisible(value) {
+    const wasVisible = this.visible;
     this.requestedVisible = value === true;
-    this.visible = this.requestedVisible && this.supported === true;
+    if (!this.requestedVisible) {
+      clearTimeout(this.retryTimer);
+      this.retryTimer = null;
+    }
+    this.visible = this.requestedVisible && this.supported === true &&
+      this.client.ready && !this.connectionFailed;
     if (!this.visible) {
       this.frame = null;
       this.front = false;
       this.onScreen = false;
       this.gpu.show(false);
     } else {
+      if (!wasVisible) this.gpu.frameWords(EMPTY_FRAME);
       this.gpu.show(true);
     }
     this.updateGate();
+    if (this.requestedVisible && !this.client.socket) this.scheduleReconnect();
   }
 
   rendererReady(info) {
@@ -87,7 +115,7 @@ class WebView {
   }
 
   rendererState(state) {
-    if (!this.requestedVisible) return;
+    if (!this.visible) return;
     this.front = !!(state && state.front);
     this.onScreen = !!(state && state.onScreen);
     this.updateGate();
@@ -123,7 +151,10 @@ class WebView {
     this.client.request('start', { url: 'https://www.youtube.com/?hl=tr', width, height }).then(() => {
       if (this.epoch === epoch && this.client.allowed) this.started = true;
     }, (error) => {
-      if (this.epoch === epoch) this.fail(error);
+      if (this.epoch === epoch) {
+        this.setVisible(false);
+        this.fail(error);
+      }
     }).then(() => {
       this.starting = false;
       if (this.epoch !== epoch) this.updateGate();
@@ -144,7 +175,11 @@ class WebView {
   }
 
   tick() {
-    if (!this.client.allowed || !this.frame || !this.gpu.placement) return;
+    if (!this.visible || !this.gpu.placement) return;
+    if (!this.client.allowed || !this.frame) {
+      this.gpu.frameWords(EMPTY_FRAME);
+      return;
+    }
     const box = this.frameBox();
     this.gpu.frameWords(imageOp(1, box.x, box.y, box.w, box.h, 0));
   }
@@ -218,6 +253,7 @@ class WebView {
     this.closed = true;
     this.visible = false;
     this.epoch++;
+    clearTimeout(this.retryTimer);
     this.client.close();
     this.gpu.show(false);
   }

@@ -14,6 +14,8 @@ backend must support viewport resizing and fullscreen controls.
 
 The isolated service core validates its client identity
 through an injected peer-UID reader and stops on foreground or heartbeat loss.
+The view reconnects after a service interruption only while requested and
+waits for a fresh renderer foreground state before restarting the browser.
 It is not a deployable service. A kernel-backed peer reader, compatible
 sandboxed runtime, on-screen text entry, vehicle audio, resource qualification
 and real ID8 tests are still required before release. Computer tests simulate
