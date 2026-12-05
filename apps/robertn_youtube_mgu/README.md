@@ -7,7 +7,12 @@ It expects a separately implemented, UID-authorized browser service at
 service is neither modified nor used.
 
 The experimental view handles browser frames, foreground gating, touch and
-controller messages. The isolated service core validates its client identity
+controller messages. It requests the Turkish YouTube page at a browser size
+derived from the renderer's available area. It requests fullscreen once per
+page when video starts, and keeps the browser frame's aspect ratio. The browser
+backend must support viewport resizing and fullscreen controls.
+
+The isolated service core validates its client identity
 through an injected peer-UID reader and stops on foreground or heartbeat loss.
 It is not a deployable service. A kernel-backed peer reader, compatible
 sandboxed runtime, on-screen text entry, vehicle audio, resource qualification

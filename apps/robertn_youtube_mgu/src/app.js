@@ -212,6 +212,7 @@ class YouTubeMgu extends OnlineApp {
     this.gpu.on('state', (state) => { if (this.web) this.web.rendererState(state); });
     this.gpu.on('touch', (phase, x, y) => { if (this.web) this.web.touch(phase, x, y); });
     this.gpu.on('closed', () => { if (this.web) this.web.setVisible(false); });
+    this.gpu.on('close', () => { if (this.web) this.web.setVisible(false); });
     this.gpu.connect();
   }
 

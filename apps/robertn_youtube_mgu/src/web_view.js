@@ -23,6 +23,8 @@ class WebView {
     this.lastTilt = null;
     this.actions = Promise.resolve();
     this.pendingActions = 0;
+    this.fullscreenAttempted = false;
+    this.fullscreen = false;
     this.client.on('ready', () => this.updateGate());
     this.client.on('failure', (error) => {
       this.connectionFailed = true;
@@ -43,6 +45,17 @@ class WebView {
         this.setVisible(false);
         this.report('Browser stopped: ' + String(value || 'unavailable'));
       } else if (event === 'fault') this.fail(new Error(String(value)));
+      else if (event === 'navigation') {
+        this.fullscreenAttempted = false;
+        this.fullscreen = false;
+      } else if (event === 'media' && value) {
+        this.fullscreen = value.fullscreen === true;
+        if (value.playing && value.playerMode && !value.paused && !value.fullscreen &&
+            !this.fullscreenAttempted && this.client.allowed) {
+          this.fullscreenAttempted = true;
+          this.action('fullscreen');
+        }
+      }
     });
     this.client.on('frame', (frame) => this.render(frame));
   }
@@ -91,13 +104,23 @@ class WebView {
       if (!allowed) {
         this.started = false;
         this.frame = null;
+        this.fullscreenAttempted = false;
+        this.fullscreen = false;
       }
       this.client.setAllowed(allowed);
     }
     if (!allowed || !this.client.ready || this.started || this.starting) return;
     const epoch = this.epoch;
+    const box = this.gpu.placement;
+    if (!box || !isFinite(box.w) || !isFinite(box.h) || box.w <= 0 || box.h <= 0) {
+      this.fail(new Error('Browser display area is unavailable'));
+      return;
+    }
+    const scale = Math.min(1280 / box.w, 720 / box.h);
+    const width = Math.max(640, Math.round(box.w * scale));
+    const height = Math.max(200, Math.round(box.h * scale));
     this.starting = true;
-    this.client.request('start', { url: 'https://www.youtube.com/' }).then(() => {
+    this.client.request('start', { url: 'https://www.youtube.com/?hl=tr', width, height }).then(() => {
       if (this.epoch === epoch && this.client.allowed) this.started = true;
     }, (error) => {
       if (this.epoch === epoch) this.fail(error);
@@ -184,7 +207,7 @@ class WebView {
       7: 'down', 8: 'down', 10: 'left', 11: 'left' };
     const tilt = directions[Number(event.tilt)] || null;
     if (tilt !== this.lastTilt) {
-      if (tilt === 'left') this.action('back');
+      if (tilt === 'left') this.action(this.fullscreen ? 'exitFullscreen' : 'back');
       else if (tilt === 'up') this.action('scroll', { delta: -220 });
       else if (tilt === 'down') this.action('scroll', { delta: 220 });
     }

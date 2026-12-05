@@ -92,6 +92,14 @@ delete process.env.MGU_YOUTUBE_WEB_EXPERIMENT;
   assert(events.some((e) => Array.isArray(e) && e[0] === 'controller'));
   assert(events.includes('tick'));
   assert(events.some((e) => Array.isArray(e) && e[0] === 'visible' && e[1] === false));
+  events.length = 0;
+  app.gpu.emit('close');
+  assert(events.some((e) => Array.isArray(e) && e[0] === 'visible' && e[1] === false),
+    'renderer disconnection disables the browser');
+  events.length = 0;
+  app.gpu.emit('closed');
+  assert(events.some((e) => Array.isArray(e) && e[0] === 'visible' && e[1] === false),
+    'renderer close request disables the browser');
   app.shutdown();
   assert(events.includes('close'));
   console.log('Experimental web startup and lifecycle passed');

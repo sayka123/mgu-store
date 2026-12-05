@@ -18,6 +18,7 @@ function createService(options) {
   let generation = 0;
   let lastState = 0;
   let previous = null;
+  let pendingFrame = null;
   let closed = false;
   const now = () => {
     const time = process.hrtime();
@@ -51,11 +52,12 @@ function createService(options) {
     const wasAllowed = allowed;
     allowed = false;
     previous = null;
+    pendingFrame = null;
     if (wasAllowed) browser.stop(reason);
   }
 
   function publish(frame) {
-    if (!owner || !gate.check().allowed || owner.bufferSize > MAX_QUEUED) return;
+    if (!owner || !gate.check().allowed) return;
     if (!frame || !Number.isInteger(frame.width) || !Number.isInteger(frame.height) ||
         frame.width < 1 || frame.height < 1 || frame.width > 1280 || frame.height > 720 ||
         !Buffer.isBuffer(frame.rgba) || frame.rgba.length !== frame.width * frame.height * 4 ||
@@ -64,6 +66,11 @@ function createService(options) {
       stop('Invalid browser frame');
       return;
     }
+    if (owner.bufferSize > MAX_QUEUED) {
+      pendingFrame = { width: frame.width, height: frame.height, rgba: Buffer.from(frame.rgba) };
+      return;
+    }
+    pendingFrame = null;
     const stride = frame.width * 4;
     let first = 0;
     let end = frame.height;
@@ -87,7 +94,10 @@ function createService(options) {
   browser.on('frame', publish);
   ['started', 'blocked', 'fault', 'navigation', 'navigationState', 'input', 'media'].forEach((event) => {
     browser.on(event, (value) => {
-      if (event === 'blocked' || event === 'navigation') previous = null;
+      if (event === 'blocked' || event === 'navigation') {
+        previous = null;
+        pendingFrame = null;
+      }
       if (!owner) return;
       try {
         json({ event, value: event === 'fault' ? String(value && value.message || value) : value });
@@ -110,7 +120,10 @@ function createService(options) {
         return;
       }
       if (!message.allowed && allowed) stop('Application not in foreground');
-      if (generation !== message.generation) previous = null;
+      if (generation !== message.generation) {
+        previous = null;
+        pendingFrame = null;
+      }
       generation = message.generation;
       allowed = message.allowed;
       lastState = now();
@@ -130,12 +143,28 @@ function createService(options) {
       if (!gate.check().allowed) throw new Error('Browser is not in the foreground');
       switch (message.op) {
         case 'start':
-          if (message.url !== 'https://www.youtube.com/') throw new Error('Unsupported start URL');
-          return browser.start(message.url);
+          if (message.url !== 'https://www.youtube.com/' &&
+              message.url !== 'https://www.youtube.com/?hl=tr') throw new Error('Unsupported start URL');
+          if (message.width === undefined && message.height === undefined) return browser.start(message.url);
+          if (!Number.isInteger(message.width) || message.width < 640 || message.width > 1280 ||
+              !Number.isInteger(message.height) || message.height < 200 || message.height > 720 ||
+              typeof browser.resize !== 'function') throw new Error('Unsupported browser display size');
+          return Promise.resolve(browser.start(message.url)).then(() => {
+            if (owner !== socket || generation !== requestGeneration || !gate.check().allowed) {
+              throw new Error('Browser request expired');
+            }
+            return browser.resize(message.width, message.height, 100);
+          });
         case 'tap': return browser.tap(message.x, message.y, message.options);
         case 'scroll': return browser.scroll(message.delta, message.options);
         case 'pageFocus': return browser.focusPage(message.delta);
         case 'pagePress': return browser.pressPage();
+        case 'fullscreen':
+          if (typeof browser.mediaAction !== 'function') throw new Error('Fullscreen is unavailable');
+          return browser.mediaAction('fullscreen');
+        case 'exitFullscreen':
+          if (typeof browser.mediaAction !== 'function') throw new Error('Fullscreen is unavailable');
+          return browser.mediaAction('exit');
         case 'back': return browser.back();
         case 'text': return browser.text(message.text, message.options);
         case 'stop': return browser.stop('Application requested stop');
@@ -170,6 +199,9 @@ function createService(options) {
     owner = socket;
     let input = Buffer.alloc(0);
     socket.on('error', (error) => options.report('Browser connection failed: ' + error.message));
+    socket.on('drain', () => {
+      if (owner === socket && pendingFrame) publish(pendingFrame);
+    });
     socket.on('close', () => {
       if (owner !== socket) return;
       owner = null;

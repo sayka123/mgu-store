@@ -93,7 +93,24 @@ async function main() {
     assert.strictEqual(messages.some((m) => m.op === 'start'), false);
     view.rendererState({ onScreen: true, front: true });
     await until(() => messages.some((m) => m.op === 'start') && view.started);
-    assert.strictEqual(messages.find((m) => m.op === 'start').url, 'https://www.youtube.com/');
+    const start = messages.find((m) => m.op === 'start');
+    assert.strictEqual(start.url, 'https://www.youtube.com/?hl=tr');
+    assert.deepStrictEqual([start.width, start.height], [1280, 340]);
+    peer.write(json({ event: 'media', value: { playing: true, playerMode: true, paused: false, fullscreen: false } }));
+    await until(() => messages.some((m) => m.op === 'fullscreen'));
+    peer.write(json({ event: 'media', value: { playing: true, playerMode: true, paused: false, fullscreen: false } }));
+    await wait(20);
+    assert.strictEqual(messages.filter((m) => m.op === 'fullscreen').length, 1,
+      'fullscreen is attempted only once per page');
+    peer.write(json({ event: 'navigation', value: 'https://www.youtube.com/watch?v=other' }));
+    peer.write(json({ event: 'media', value: { playing: true, playerMode: true, paused: false, fullscreen: false } }));
+    await until(() => messages.filter((m) => m.op === 'fullscreen').length === 2);
+    peer.write(json({ event: 'media', value: { playing: true, playerMode: true, paused: false, fullscreen: true } }));
+    await until(() => view.fullscreen);
+    view.controller({ knob: 100, press: 0, tilt: 10 });
+    await until(() => messages.some((m) => m.op === 'exitFullscreen'));
+    peer.write(json({ event: 'media', value: { playing: true, playerMode: true, paused: false, fullscreen: false } }));
+    await until(() => !view.fullscreen);
 
     peer.write(frame(generation - 1, 16, 16, 0, 16, 12));
     await wait(20);
@@ -141,8 +158,12 @@ async function main() {
     assert.strictEqual(messages.filter((m) => m.op === 'tap').length, count);
     assert.deepStrictEqual(reports, []);
 
+    renderer.placement = { x: 0, y: 0, w: 1920, h: 720 };
     view.rendererState({ onScreen: true, front: true });
     await until(() => messages.filter((m) => m.op === 'start').length === 2 && view.started);
+    const secondStart = messages.filter((m) => m.op === 'start')[1];
+    assert.deepStrictEqual([secondStart.width, secondStart.height], [1280, 480],
+      'browser size follows the renderer area when it changes');
     held = null;
     view.controller({ knob: 100, press: 0, tilt: 0 });
     view.controller({ knob: 101, press: 1, tilt: 0 });

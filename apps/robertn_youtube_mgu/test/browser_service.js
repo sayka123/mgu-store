@@ -25,9 +25,11 @@ class Browser extends EventEmitter {
     this.stops = [];
   }
   start(url) { this.calls.push(['start', url]); return Promise.resolve({}); }
+  resize(width, height, zoom) { this.calls.push(['resize', width, height, zoom]); return Promise.resolve({}); }
   tap(x, y) { this.calls.push(['tap', x, y]); return Promise.resolve({}); }
   focusPage(delta) { this.calls.push(['focus', delta]); return Promise.resolve({}); }
   pressPage() { this.calls.push(['press']); return Promise.resolve({}); }
+  mediaAction(action) { this.calls.push(['media', action]); return Promise.resolve({}); }
   stop(reason) { this.stops.push(reason); }
   destroy() { this.destroyed = true; }
 }
@@ -63,6 +65,11 @@ async function main() {
     client.setAllowed(true);
     await client.request('start', { url: 'https://www.youtube.com/' });
     assert.deepStrictEqual(browser.calls[0], ['start', 'https://www.youtube.com/']);
+    await client.request('start', { url: 'https://www.youtube.com/?hl=tr', width: 1280, height: 340 });
+    assert.deepStrictEqual(browser.calls.slice(1, 3),
+      [['start', 'https://www.youtube.com/?hl=tr'], ['resize', 1280, 340, 100]]);
+    await assert.rejects(client.request('start', { url: 'https://www.youtube.com/?hl=tr', width: 1281, height: 340 }),
+      /Unsupported browser display size/);
     await assert.rejects(client.request('start', { url: 'https://example.com/' }), /Unsupported start URL/);
 
     extra = net.createConnection(socketPath);
@@ -82,8 +89,22 @@ async function main() {
     await wait(20);
     assert.strictEqual(frames.length, 2, 'unchanged frames are not retransmitted');
 
+    client.socket.pause();
+    const largeImage = { width: 1280, height: 720, rgba: Buffer.alloc(1280 * 720 * 4, 1) };
+    browser.emit('frame', largeImage);
+    largeImage.rgba.fill(2);
+    browser.emit('frame', largeImage);
+    largeImage.rgba.fill(3);
+    browser.emit('frame', largeImage);
+    client.socket.resume();
+    await until(() => frames.length > 2 && frames[frames.length - 1].rgba[0] === 3);
+
     await client.request('tap', { x: 3, y: 4 });
-    assert.deepStrictEqual(browser.calls[1], ['tap', 3, 4]);
+    assert.deepStrictEqual(browser.calls[3], ['tap', 3, 4]);
+    await client.request('fullscreen');
+    assert.deepStrictEqual(browser.calls[4], ['media', 'fullscreen']);
+    await client.request('exitFullscreen');
+    assert.deepStrictEqual(browser.calls[5], ['media', 'exit']);
     const packet = (value) => {
       const body = Buffer.from(JSON.stringify(value));
       const header = Buffer.alloc(8);
@@ -99,7 +120,7 @@ async function main() {
       packet({ op: 'state', allowed: true, generation: generation + 2, frames: 2 })
     ]));
     await wait(50);
-    assert.strictEqual(browser.calls.length, 2, 'queued input from an older foreground generation is discarded');
+    assert.strictEqual(browser.calls.length, 6, 'queued input from an older foreground generation is discarded');
     clearInterval(client.heartbeat);
     await until(() => browser.stops.indexOf('Application heartbeat expired') >= 0);
     await assert.rejects(client.request('tap', { x: 3, y: 4 }), /not in the foreground/);
