@@ -10,6 +10,7 @@ const calls = [];
 let finishTrending;
 let spellerError = null;
 let searched = null;
+let deferredStreams = null;
 let nextId = 1;
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 const component = () => {
@@ -69,12 +70,15 @@ class Renderer extends EventEmitter {
   close() {}
 }
 class Player {
-  close() {}
+  constructor() { this.starts = []; this.closes = 0; }
+  start(url) { this.starts.push(url); return '/tmp/video'; }
+  close() { this.closes++; }
 }
 const provider = {
   trending: () => new Promise((resolve) => { calls.push('trending'); finishTrending = resolve; }),
   search: (text) => { searched = text; return Promise.reject(new Error('offline')); },
-  streams: () => Promise.reject(new Error('stream unavailable'))
+  streams: () => deferredStreams ? new Promise((resolve, reject) => deferredStreams.push({ resolve, reject })) :
+    Promise.reject(new Error('stream unavailable'))
 };
 Module._load = function (request, parent, isMain) {
   if (request === 'oap-sdk/src/core/OnlineApp.js') return OnlineApp;
@@ -144,6 +148,41 @@ Module._load = originalLoad;
   assert.strictEqual(app.status, 'Playback unavailable');
   assert.strictEqual(app.playing, null);
   assert(warnings.some((s) => s.indexOf('stream unavailable') >= 0));
+
+  deferredStreams = [];
+  app.play({ id: 'one', title: 'First' });
+  app.stop();
+  deferredStreams.shift().resolve({ videoUrl: 'https://example.test/first' });
+  await tick();
+  assert.deepStrictEqual(app.player.starts, [], 'stopping cancels a pending playback');
+  assert.strictEqual(app.status, 'Stopped');
+
+  app.play({ id: 'one', title: 'First' });
+  app.play({ id: 'two', title: 'Second' });
+  deferredStreams[1].resolve({ videoUrl: 'https://example.test/second' });
+  await tick();
+  deferredStreams[0].reject(new Error('old request failed'));
+  await tick();
+  assert.deepStrictEqual(app.player.starts, ['https://example.test/second']);
+  assert.strictEqual(app.playing.id, 'two', 'older failures cannot stop the selected video');
+  assert.strictEqual(app.status, 'Playing');
+
+  app.play({ id: 'three', title: 'Third' });
+  app.play({ id: 'four', title: 'Fourth' });
+  deferredStreams[3].resolve({ videoUrl: 'https://example.test/fourth' });
+  await tick();
+  deferredStreams[2].resolve({ videoUrl: 'https://example.test/third' });
+  await tick();
+  assert.deepStrictEqual(app.player.starts, ['https://example.test/second', 'https://example.test/fourth'],
+    'older successful requests cannot replace the selected video');
+
+  app.play({ id: 'five', title: 'Fifth' });
+  app.shutdown();
+  deferredStreams[4].resolve({ videoUrl: 'https://example.test/fifth' });
+  await tick();
+  assert.deepStrictEqual(app.player.starts, ['https://example.test/second', 'https://example.test/fourth'],
+    'shutdown cancels pending playback');
+
   delete controls.ST_YouTube_MGU;
   app.ready = false;
   app.initialize();

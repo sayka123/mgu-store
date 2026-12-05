@@ -63,7 +63,12 @@ class Player {
     header.writeUInt32LE(0, 16);
     header.writeUInt32LE(0, 20);
     header.writeUInt32LE(NSLOT, 24);
-    fs.writeSync(this.fd, header, 0, header.length, 0);
+    try {
+      fs.writeSync(this.fd, header, 0, header.length, 0);
+    } catch (error) {
+      this.stop();
+      throw error;
+    }
 
     this.resolveInput(url, audioUrl, muxed).then((input) => {
       if (generation === this.generation) this.launchFfmpeg(input, generation);
@@ -84,12 +89,12 @@ class Player {
     const executable = candidates.find((p) => fs.existsSync(p));
     if (!executable) return Promise.reject(new Error('yt-dlp is required to extract YouTube watch URLs'));
     return new Promise((resolve, reject) => {
-      this.extractor = cp.execFile(executable, [
+      const extractor = this.extractor = cp.execFile(executable, [
         '--no-warnings', '--no-playlist',
         '-f', 'b[ext=mp4][protocol^=http]/b[protocol^=http]/bv*+ba/b',
         '-j', url
       ], { timeout: 25000, maxBuffer: 8 * 1024 * 1024 }, (err, stdout) => {
-        this.extractor = null;
+        if (this.extractor === extractor) this.extractor = null;
         if (err) return reject(err);
         try {
           const info = JSON.parse(String(stdout));
@@ -185,11 +190,17 @@ class Player {
     let pending = Buffer.alloc(0);
     const frameBytes = this.width * this.height * 3;
     proc.stdout.on('data', (chunk) => {
+      if (run !== this.generation || this.proc !== proc) return;
       pending = Buffer.concat([pending, chunk]);
       while (pending.length >= frameBytes) {
         const rgb = pending.slice(0, frameBytes);
         pending = pending.slice(frameBytes);
-        this.writeFrame(rgb);
+        try {
+          this.writeFrame(rgb);
+        } catch (error) {
+          this.fail(error, run);
+          return;
+        }
       }
     });
   }

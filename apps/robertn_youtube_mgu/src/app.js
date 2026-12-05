@@ -35,6 +35,7 @@ class YouTubeMgu extends OnlineApp {
     this.lastKnob = null;
     this.keyboard = null;
     this.searchSequence = 0;
+    this.playSequence = 0;
     this.renderRevision = 0;
     this.rendering = false;
     this.rowCount = null;
@@ -292,13 +293,19 @@ class YouTubeMgu extends OnlineApp {
   }
 
   play(video) {
+    const sequence = ++this.playSequence;
+    this.player.close();
+    this.gpu.video(1, null);
+    this.gpu.show(false);
     this.playing = video;
     this.status = 'Loading: ' + video.title;
     this.renderList();
     provider.streams(video).then((streams) => {
+      if (sequence !== this.playSequence) return;
       const url = streams.videoUrl;
       const box = this.fullscreen || { w: 1280, h: 720 };
       this.player.onError = (e) => {
+        if (sequence !== this.playSequence) return;
         this.playing = null;
         this.status = 'Playback unavailable';
         this.gpu.video(1, null);
@@ -311,6 +318,7 @@ class YouTubeMgu extends OnlineApp {
       this.status = 'Playing';
       this.renderList();
     }).catch((e) => {
+      if (sequence !== this.playSequence) return;
       this.playing = null;
       this.status = 'Playback unavailable';
       logger.warn('YouTube playback failed: ' + e.message);
@@ -319,6 +327,7 @@ class YouTubeMgu extends OnlineApp {
   }
 
   stop() {
+    this.playSequence++;
     this.player.close();
     this.gpu.video(1, null);
     this.gpu.show(false);
@@ -407,6 +416,7 @@ class YouTubeMgu extends OnlineApp {
   }
 
   shutdown() {
+    this.playSequence++;
     this.player.close();
     if (this.web) this.web.close();
     if (this.server) this.server.close();

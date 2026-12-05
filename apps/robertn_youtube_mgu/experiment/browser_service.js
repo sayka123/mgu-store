@@ -16,6 +16,8 @@ function createService(options) {
   let owner = null;
   let allowed = false;
   let generation = 0;
+  let lifecycle = 0;
+  let startup = Promise.resolve();
   let lastState = 0;
   let previous = null;
   let pendingFrame = null;
@@ -50,6 +52,7 @@ function createService(options) {
 
   function stop(reason) {
     const wasAllowed = allowed;
+    lifecycle++;
     allowed = false;
     previous = null;
     pendingFrame = null;
@@ -121,6 +124,7 @@ function createService(options) {
       }
       if (!message.allowed && allowed) stop('Application not in foreground');
       if (generation !== message.generation) {
+        lifecycle++;
         previous = null;
         pendingFrame = null;
       }
@@ -138,23 +142,40 @@ function createService(options) {
       return;
     }
     const requestGeneration = generation;
+    const requestLifecycle = lifecycle;
+    const current = () => !closed && owner === socket && generation === requestGeneration &&
+      lifecycle === requestLifecycle && gate.check().allowed;
     const work = Promise.resolve().then(() => {
-      if (owner !== socket || generation !== requestGeneration) throw new Error('Browser request expired');
+      if (owner !== socket || generation !== requestGeneration || lifecycle !== requestLifecycle) {
+        throw new Error('Browser request expired');
+      }
       if (!gate.check().allowed) throw new Error('Browser is not in the foreground');
       switch (message.op) {
         case 'start':
           if (message.url !== 'https://www.youtube.com/' &&
               message.url !== 'https://www.youtube.com/?hl=tr') throw new Error('Unsupported start URL');
-          if (message.width === undefined && message.height === undefined) return browser.start(message.url);
-          if (!Number.isInteger(message.width) || message.width < 640 || message.width > 1280 ||
+          const resize = message.width !== undefined || message.height !== undefined;
+          if (resize && (!Number.isInteger(message.width) || message.width < 640 || message.width > 1280 ||
               !Number.isInteger(message.height) || message.height < 200 || message.height > 720 ||
-              typeof browser.resize !== 'function') throw new Error('Unsupported browser display size');
-          return Promise.resolve(browser.start(message.url)).then(() => {
-            if (owner !== socket || generation !== requestGeneration || !gate.check().allowed) {
-              throw new Error('Browser request expired');
-            }
-            return browser.resize(message.width, message.height, 100);
+              typeof browser.resize !== 'function')) throw new Error('Unsupported browser display size');
+          // A cancelled startup must settle before a replacement can start.
+          const next = startup.then(() => {
+            if (!current()) throw new Error('Browser request expired');
+            return Promise.resolve().then(() => browser.start(message.url)).then((result) => {
+              if (!current()) throw new Error('Browser request expired');
+              return resize ? browser.resize(message.width, message.height, 100) : result;
+            }).then((result) => {
+              if (!current()) throw new Error('Browser request expired');
+              return result;
+            }).then((result) => result, (error) => {
+              if (closed) throw error;
+              return Promise.resolve()
+                .then(() => browser.stop(current() ? 'Browser start failed' : 'Browser request expired'))
+                .then(() => { throw error; });
+            });
           });
+          startup = next.then(() => {}, () => {});
+          return next;
         case 'tap': return browser.tap(message.x, message.y, message.options);
         case 'scroll': return browser.scroll(message.delta, message.options);
         case 'pageFocus': return browser.focusPage(message.delta);
@@ -167,7 +188,9 @@ function createService(options) {
           return browser.mediaAction('exit');
         case 'back': return browser.back();
         case 'text': return browser.text(message.text, message.options);
-        case 'stop': return browser.stop('Application requested stop');
+        case 'stop':
+          lifecycle++;
+          return browser.stop('Application requested stop');
         default: throw new Error('Unsupported browser operation');
       }
     });
