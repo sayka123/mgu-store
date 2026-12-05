@@ -18,3 +18,15 @@ It is not a deployable service. A kernel-backed peer reader, compatible
 sandboxed runtime, on-screen text entry, vehicle audio, resource qualification
 and real ID8 tests are still required before release. Computer tests simulate
 peer identity and the renderer and do not establish car compatibility.
+
+## ID8 audio
+
+[BeeMTube2](https://github.com/waliworld/iDrive8-RideTube) reports sound on
+two iDrive 8 cars using its `jap-ridetube-d` media service. The service plays
+its own fetched audio files through a vehicle audio route; its control
+protocol does not accept live Chromium audio. It is not a dependency of this
+app and does not provide audio to the experimental web view.
+
+The web view still needs a compatible browser audio bridge and an ID8
+audio-focus adapter. The route and its release on focus loss must be verified
+on the target head unit before enabling or publishing vehicle audio.
